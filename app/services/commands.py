@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.services import error_log, reading_log
 from app.services.callbacks import render_reading
+from app.services.chart import render_chart
 from app.services.classify import classify
 from app.services.formatting import format_day, format_stats, to_local
 from app.services.parser import ARM_LABELS, POSITION_LABELS, is_impossible, parse_reading, range_problems
@@ -33,12 +34,13 @@ HELP_TEXT = (
     "Cara mencatat:\n"
     "• Tulis hasilnya, misalnya: 120/80, 120/80 72, 135/85 nadi 70 pagi kiri duduk\n"
     "  Bisa tambah jam atau kemarin: 128/82 68 jam 07:30 kemarin\n"
+    "  Atau tanggal: 29 des 120/80 72 (juga 29/12/2026)\n"
     "• Atau kirim foto layar tensimeter → cek draft → tekan ✅ Simpan\n"
     "  Caption foto ikut dibaca, misalnya: pagi, lengan kiri\n\n"
     "Perintah:\n"
     "/today — pengukuran hari ini\n"
     "/history kemarin atau /history 2026-12-01 — tanggal lain\n"
-    "/week — rata-rata, tertinggi/terendah, pagi vs malam, 7 hari terakhir\n"
+    "/week — rata-rata, tertinggi/terendah, pagi vs malam, 7 hari terakhir, plus grafik\n"
     "/month — sama, untuk bulan ini (/month lalu, /month november, /month 2026-11)\n"
     "/edit <id> <sistolik>/<diastolik> [nadi] — koreksi angka, contoh: /edit 12 125/82 70\n"
     "/delete <id> — hapus pengukuran, contoh: /delete 12\n"
@@ -137,7 +139,8 @@ async def _stats_reply(
     async with db_sessionmaker() as session:
         readings = await reading_log.list_readings(session, chat_id, start, end, settings.tz)
     stats = reading_log.compute_stats(readings, settings.tz)
-    return BotReply(format_stats(stats, label, settings.tz))
+    photo = render_chart(readings, stats, start, end, settings.tz) if readings else None
+    return BotReply(format_stats(stats, label, settings.tz), photo=photo)
 
 
 async def _handle_edit(

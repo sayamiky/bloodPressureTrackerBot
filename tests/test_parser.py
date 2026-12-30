@@ -1,8 +1,11 @@
 from datetime import time
 
+from datetime import date, datetime, time, timezone
+
 import pytest
 
-from app.services.parser import is_impossible, parse_details, parse_reading, range_problems
+from app.services.parser import ReadingDetails, is_impossible, parse_details, parse_reading, range_problems
+from app.services.reading_flow import resolve_measured_at
 
 
 @pytest.mark.parametrize(
@@ -59,3 +62,46 @@ def test_range_checks():
     assert len(range_problems(300, 80, 10)) == 2
     assert is_impossible(80, 120)
     assert not is_impossible(120, 80)
+
+
+@pytest.mark.parametrize(
+    "text, day",
+    [
+        ("29 des\n120/80 72 pagi kiri", (29, 12, None)),
+        ("120/80 72 pagi kiri 29 desember 2026", (29, 12, 2026)),
+        ("tgl 29/12/2026 120/80 72 pagi kiri", (29, 12, 2026)),
+        ("2026-12-29 120/80 72 pagi kiri", (29, 12, 2026)),
+    ],
+)
+def test_parse_reading_with_date(text, day):
+    parsed = parse_reading(text)
+    assert (parsed.systolic, parsed.diastolic, parsed.pulse) == (120, 80, 72)
+    assert parsed.details.day == day
+    assert parsed.details.note == "pagi"
+
+
+def test_date_day_is_not_read_as_pulse():
+    parsed = parse_reading("120/80 29 des")
+    assert parsed.pulse is None
+    assert parsed.details.day == (29, 12, None)
+
+
+@pytest.mark.parametrize(
+    "day, expected",
+    [
+        ((29, 12, None), date(2026, 12, 29)),
+        ((31, 2, None), None),
+        ((31, 12, None), None),
+        ((1, 1, 2027), None),
+    ],
+)
+def test_resolve_named_date(day, expected):
+    base = datetime(2026, 12, 30, 11, 19, tzinfo=timezone.utc)
+    moment = resolve_measured_at(ReadingDetails(day=day), base)
+    assert (moment and moment.date()) == expected
+
+
+def test_date_without_year_in_january_means_last_year():
+    base = datetime(2027, 1, 2, 8, 0, tzinfo=timezone.utc)
+    moment = resolve_measured_at(ReadingDetails(day=(30, 12, None), clock=time(7, 0)), base)
+    assert moment == datetime(2026, 12, 30, 7, 0, tzinfo=timezone.utc)

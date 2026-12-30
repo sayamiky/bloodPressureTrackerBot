@@ -97,3 +97,11 @@ def test_export_csv(db_sessionmaker):
 def test_help_and_unknown(db_sessionmaker):
     assert "tekanan darah" in command(db_sessionmaker, "/start").text
     assert "tidak dikenal" in command(db_sessionmaker, "/foo").text
+
+
+def test_week_and_month_attach_a_chart(db_sessionmaker):
+    assert command(db_sessionmaker, "/week").photo is None
+    add(db_sessionmaker, 135, 85, 72)
+    add(db_sessionmaker, 122, 78, None, days_ago=1)
+    for text in ("/week", "/month"):
+        assert command(db_sessionmaker, text).photo.startswith(b"\x89PNG")

@@ -1,7 +1,7 @@
 """Turn a typed message or a monitor photo into a saved reading or a draft."""
 
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,7 +19,8 @@ TEXT_HINT = (
     "• 120/80\n"
     "• 120/80 72 (dengan nadi)\n"
     "• 135/85 nadi 70 pagi kiri duduk\n"
-    "• 128/82 68 jam 07:30 kemarin\n\n"
+    "• 128/82 68 jam 07:30 kemarin\n"
+    "• 29 des 120/80 72 jam 07:00 (tanggal lain)\n\n"
     "Atau kirim foto layar tensimeter. Ketik /help untuk daftar perintah."
 )
 SWAPPED = (
@@ -36,6 +37,8 @@ UNREADABLE = (
     "Atau tulis saja hasilnya, mis. 120/80 72."
 )
 
+BAD_DATE = "Tanggalnya tidak valid atau belum terjadi. Contoh: 29 des 120/80 72 atau 29/12/2026 120/80."
+
 # A date/time shown on the monitor is trusted only within this window
 # around the moment the photo was sent; monitors with an unset clock often
 # show 2000-01-01 or similar.
@@ -51,11 +54,14 @@ def sent_time(message_date: int | None, tz: ZoneInfo) -> datetime:
     return datetime.now(timezone.utc).astimezone(tz)
 
 
-def resolve_measured_at(details: ReadingDetails, base: datetime) -> datetime:
-    """Apply "jam 07:30" / "kemarin" from the message to the sent time.
+def resolve_measured_at(details: ReadingDetails, base: datetime) -> datetime | None:
+    """Apply a date / "jam 07:30" / "kemarin" from the message to the sent time.
 
     A named time later than now means the user meant yesterday at that hour.
+    None means the named date does not exist or is in the future.
     """
+    if details.day is not None:
+        return _on_date(details, base)
     moment = base
     if details.clock is not None:
         moment = base.replace(hour=details.clock.hour, minute=details.clock.minute, second=0, microsecond=0)
@@ -66,6 +72,20 @@ def resolve_measured_at(details: ReadingDetails, base: datetime) -> datetime:
     elif details.yesterday:
         moment = base - timedelta(days=1)
     return moment
+
+
+def _on_date(details: ReadingDetails, base: datetime) -> datetime | None:
+    """The named date, at the named time or else the time of day it was sent."""
+    day, month, year = details.day
+    clock = details.clock or base.time()
+    try:
+        moment = datetime.combine(date(year or base.year, month, day), clock, base.tzinfo)
+        # Without a year, "30 des" typed in early January means last December.
+        if year is None and moment - base > timedelta(days=180):
+            moment = moment.replace(year=base.year - 1)
+    except ValueError:
+        return None
+    return moment if moment.date() <= base.date() else None
 
 
 def device_time(raw: str | None, base: datetime) -> datetime | None:
@@ -102,6 +122,8 @@ async def handle_text(
 
     tz = settings.tz
     measured_at = resolve_measured_at(parsed.details, sent_time(message_date, tz))
+    if measured_at is None:
+        return BotReply(BAD_DATE)
     problems = range_problems(parsed.systolic, parsed.diastolic, parsed.pulse)
     async with db_sessionmaker() as session:
         reading = await reading_log.create_reading(
@@ -150,8 +172,10 @@ async def handle_photo(
     tz = settings.tz
     base = sent_time(message_date, tz)
     details = parse_details(caption or "")
-    if details.clock is not None or details.yesterday:
+    if details.clock is not None or details.yesterday or details.day is not None:
         measured_at = resolve_measured_at(details, base)
+        if measured_at is None:
+            return BotReply(BAD_DATE)
     else:
         measured_at = device_time(result.device_datetime, base) or base
 

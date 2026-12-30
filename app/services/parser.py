@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass, field
 from datetime import time
 
+from app.services.periods import MONTHS_ID, MONTHS_ID_SHORT
+
 # Hard limits: anything outside these is almost certainly a typo or a
 # misread display, and is never saved without the user confirming it.
 SYSTOLIC_RANGE = (60, 260)
@@ -26,6 +28,23 @@ _PULSE_RE = re.compile(
 _LABELLED_PULSE_RE = re.compile(r"\b(?:nadi|pulse|pul|hr)\s*[:=]?\s*(\d{2,3})\b(?:\s*bpm\b)?", re.IGNORECASE)
 _TIME_RE = re.compile(r"\b(?:jam|pukul|pkl)?\s*([01]?\d|2[0-3])[:.]([0-5]\d)\b", re.IGNORECASE)
 _WORD_RE = re.compile(r"[a-zA-Z]+")
+
+_MONTH_NUMBERS = {
+    name.lower(): number
+    for names in (MONTHS_ID, MONTHS_ID_SHORT)
+    for number, name in enumerate(names, start=1)
+}
+# "29 des [2026]", "29/12/2026", "2026-12-29". A numeric date needs the year,
+# otherwise "29/12" could not be told apart from a reading.
+_DATE_RE = re.compile(
+    r"(?:\b(?:tgl|tanggal)\.?\s*)?(?<![\d/.:-])(?:"
+    r"(?P<day>0?[1-9]|[12]\d|3[01])[ \t]*(?P<name>" + "|".join(sorted(_MONTH_NUMBERS, key=len, reverse=True)) + r")\b"
+    r"(?:[ \t]+(?P<year>20\d\d)\b)?"
+    r"|(?P<nday>\d{1,2})(?P<sep>[/-])(?P<nmonth>\d{1,2})(?P=sep)(?P<nyear>20\d\d)(?!\d)"
+    r"|(?P<iyear>20\d\d)-(?P<imonth>\d{1,2})-(?P<iday>\d{1,2})(?!\d)"
+    r")",
+    re.IGNORECASE,
+)
 
 _ARM_WORDS = {"kiri": "left", "left": "left", "kanan": "right", "right": "right"}
 _POSITION_WORDS = {
@@ -47,6 +66,8 @@ class ReadingDetails:
     # Time of day the user named ("jam 07:30"); None means "when sent".
     clock: time | None = None
     yesterday: bool = False
+    # (day, month, year) as typed; year is None when left out.
+    day: tuple[int, int, int | None] | None = None
     note: str | None = None
 
 
@@ -60,6 +81,8 @@ class ParsedReading:
 
 def parse_reading(text: str) -> ParsedReading | None:
     """Find "SYS/DIA [pulse]" in ``text``; None when there is no reading."""
+    # The date goes first so its digits are not read as a reading or a pulse.
+    day, text = _extract_date(text)
     match = _BP_RE.search(text)
     if match is None:
         return None
@@ -78,7 +101,24 @@ def parse_reading(text: str) -> ParsedReading | None:
             rest = before + " " + after
             before, after = rest[: labelled.start()], rest[labelled.end() :]
 
-    return ParsedReading(systolic, diastolic, pulse, parse_details(f"{before} {after}"))
+    details = parse_details(f"{before} {after}")
+    details.day = day
+    return ParsedReading(systolic, diastolic, pulse, details)
+
+
+def _extract_date(text: str) -> tuple[tuple[int, int, int | None] | None, str]:
+    """The first date in ``text`` and the text without it."""
+    match = _DATE_RE.search(text)
+    if match is None:
+        return None, text
+    if match["name"]:
+        year = int(match["year"]) if match["year"] else None
+        day = (int(match["day"]), _MONTH_NUMBERS[match["name"].lower()], year)
+    elif match["nday"]:
+        day = (int(match["nday"]), int(match["nmonth"]), int(match["nyear"]))
+    else:
+        day = (int(match["iday"]), int(match["imonth"]), int(match["iyear"]))
+    return day, f"{text[: match.start()]} {text[match.end() :]}"
 
 
 def _looks_like_time(after: str, pulse_match: re.Match) -> bool:
@@ -91,6 +131,7 @@ def _looks_like_time(after: str, pulse_match: re.Match) -> bool:
 def parse_details(text: str) -> ReadingDetails:
     """Arm, position, time and a free-text note from the rest of a message."""
     details = ReadingDetails()
+    details.day, text = _extract_date(text)
     time_match = _TIME_RE.search(text)
     if time_match:
         details.clock = time(int(time_match.group(1)), int(time_match.group(2)))
